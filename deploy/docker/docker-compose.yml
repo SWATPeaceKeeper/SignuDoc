@@ -74,6 +74,8 @@ services:
     env_file: .env
     environment:
       PORT: "3000"
+      # Wins over a NODE_ENV in .env, which would switch the production checks off.
+      NODE_ENV: production
       STRICT_SECRETS: "1"
       DATABASE_URL: *db-url
       APP_URL: "${APP_URL:?APP_URL is not set. Set it in deploy/docker/.env

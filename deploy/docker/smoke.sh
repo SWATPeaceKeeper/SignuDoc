@@ -126,6 +126,9 @@ new_stack() {
     printf 'CRON_SECRET=%s\n' "$(openssl rand -hex 32)"
     printf 'SETUP_TOKEN=%s\n' "$(openssl rand -hex 16)"
     printf 'CLIENT_IP_HEADER=x-real-ip\n'
+    # NODE_ENV must not reach the app, and an optional setting must.
+    printf 'NODE_ENV=development\n'
+    printf 'SMOKE_MARKER=marker-%s\n' "$RUN_ID"
   } >"$TMP/$stack/.env"
 }
 
@@ -141,15 +144,30 @@ expect_config_error() {
   echo "refused, naming: $text"
 }
 
+# expect_config_error_any <stack>: Compose must refuse the stack's settings and
+# name a required setting. Some Compose versions report only the first missing
+# value, so no check relies on one message naming several.
+expect_config_error_any() {
+  local stack=$1 setting output
+  if output=$(dc "$stack" config --quiet 2>&1); then
+    fail "Compose accepted the settings, expected it to refuse them"
+  fi
+  for setting in "${REQUIRED_SETTINGS[@]}"; do
+    if grep -Fq -- "$setting is not set" <<<"$output"; then
+      echo "refused, naming: $setting"
+      return
+    fi
+  done
+  fail "Compose refused the settings, but its message names no required setting: $output"
+}
+
 check_missing_settings() {
   local setting stack
   log "Compose must refuse when there is no .env file at all, and when values are missing"
   mkdir -p "$TMP/config"
   expect_config_error config "cp .env.example .env"
   : >"$TMP/config/.env"
-  for setting in "${REQUIRED_SETTINGS[@]}"; do
-    expect_config_error config "$setting is not set"
-  done
+  expect_config_error_any config
   for setting in "${REQUIRED_SETTINGS[@]}"; do
     # Project names must be lower case.
     stack=config-${setting,,}
@@ -161,17 +179,55 @@ check_missing_settings() {
 }
 
 # The template is what a person has after "cp .env.example .env": the values
-# are there but empty, which Compose must refuse as well.
+# are there but empty, which Compose must refuse as well. For each required
+# setting, every other one is filled in and this one is left empty, so Compose
+# has exactly one value to name.
 check_template_is_refused() {
-  local setting
-  log "Compose must refuse the template as it ships"
+  local setting other stack value
+  log "Compose must refuse the template as it ships, and an empty value for each setting"
   mkdir -p "$TMP/template"
   cp "$HERE/.env.example" "$TMP/template/.env"
+  expect_config_error_any template
   for setting in "${REQUIRED_SETTINGS[@]}"; do
-    # The template sets CLIENT_IP_HEADER, the others are empty.
-    [ "$setting" = CLIENT_IP_HEADER ] && continue
-    expect_config_error template "$setting is not set"
+    stack=template-${setting,,}
+    mkdir -p "$TMP/$stack"
+    cp "$HERE/.env.example" "$TMP/$stack/.env"
+    for other in "${REQUIRED_SETTINGS[@]}"; do
+      grep -q "^$other=" "$TMP/$stack/.env" ||
+        fail "the template has no line for $other"
+      value=filled
+      [ "$other" = "$setting" ] && value=
+      sed "s|^$other=.*|$other=$value|" "$TMP/$stack/.env" >"$TMP/$stack/.env.new"
+      mv "$TMP/$stack/.env.new" "$TMP/$stack/.env"
+    done
+    expect_config_error "$stack" "$setting is not set"
   done
+}
+
+# The build blocks are not used while the images exist, so only the resolved
+# configuration shows them. Run from a copy of the layout (deploy/docker below
+# the repository root), the build context must be that root.
+check_build_blocks() {
+  log "The build blocks resolve to the repository root and the right targets"
+  local tree got want
+  tree=$(cd "$TMP" && pwd -P)/tree
+  mkdir -p "$tree/deploy/docker"
+  cp "$STACK_FILE" "$tree/deploy/docker/"
+  cp "$TMP/main/.env" "$tree/deploy/docker/.env"
+  got=$(docker compose -f "$tree/deploy/docker/docker-compose.yml" \
+    --project-directory "$tree/deploy/docker" config --format json |
+    node -e '
+      const config = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      for (const name of ["app", "migrate", "scheduler"]) {
+        const build = config.services[name].build ?? {};
+        console.log(name, build.context, build.target);
+      }')
+  want="app $tree runner
+migrate $tree migrate
+scheduler $tree runner"
+  [ "$got" = "$want" ] ||
+    fail "build context and target are '$got', expected '$want'"
+  echo "$got"
 }
 
 http_status() { curl -s -o /dev/null --max-time 10 -w '%{http_code}' "http://127.0.0.1:$PORT$1"; }
@@ -205,12 +261,12 @@ scheduler_logged() {
 }
 
 check_jobs() {
-  log "Jobs: the scheduler runs both at start, and they can be run by hand"
+  log "Jobs: the scheduler runs both at start, and they can be run by hand as in the guide"
   poll "the scheduler to log a finished retention run" 60 scheduler_logged retention
   poll "the scheduler to log a finished webhooks run" 60 scheduler_logged webhooks
   local job pids=()
   for job in retention webhooks; do
-    dc main exec -T -e JOB_BASE_URL=http://127.0.0.1:3000 app \
+    dc main exec -T scheduler \
       node scripts/container/run-job.mjs "$job" >"$TMP/job-$job.log" 2>&1 &
     pids+=($!)
   done
@@ -244,6 +300,33 @@ check_project_name() {
   [ "$name" = signudoc-server ] ||
     fail "the project name in docker-compose.yml is '$name', expected signudoc-server"
   echo "project name: $name"
+}
+
+check_environment() {
+  log "The app runs in production and reads the optional settings of .env"
+  local got
+  got=$(dc main exec -T app printenv NODE_ENV)
+  [ "$got" = production ] ||
+    fail "NODE_ENV in the app container is '$got', expected production (.env sets development)"
+  got=$(dc main exec -T app printenv SMOKE_MARKER || true)
+  [ "$got" = "marker-$RUN_ID" ] ||
+    fail "the optional setting SMOKE_MARKER of .env did not reach the app (read back '$got')"
+  echo "NODE_ENV=production, SMOKE_MARKER reached the app"
+}
+
+# The app sends mail and checks passwords against a breach list, so it needs a
+# network with a route out.
+check_app_network() {
+  log "The app is attached to a network that is not internal"
+  local id name found=""
+  id=$(dc main ps --quiet app)
+  for name in $(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$id"); do
+    if [ "$(docker network inspect -f '{{.Internal}}' "$name")" = false ]; then
+      found=$name
+    fi
+  done
+  [ -n "$found" ] || fail "the app is attached to internal networks only"
+  echo "app: network $found has a route out"
 }
 
 check_hardening() {
@@ -348,12 +431,15 @@ main() {
 
   new_stack main "$PORT"
   STACKS+=(main)
+  check_build_blocks
   start_stack
+  check_app_network
   log "Health and setup page"
   expect_status /api/health/ready 204
   expect_status /setup 200
 
   check_project_name
+  check_environment
   check_hardening
   check_jobs
   check_isolation
