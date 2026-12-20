@@ -14,6 +14,8 @@
 # temporary directory, a free port on 127.0.0.1 and secrets generated on the
 # spot. A deploy/docker/.env is never read, and only the projects and volumes
 # created here are removed at the end.
+#
+# A normal run takes about 40 seconds.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -29,6 +31,7 @@ unset "${REQUIRED_SETTINGS[@]}" HTTP_PORT COMPOSE_PROJECT_NAME COMPOSE_FILE COMP
 
 TMP=$(mktemp -d)
 STACKS=()
+BADPW_PID=""
 
 log() { printf '\n==> %s\n' "$*"; }
 
@@ -76,6 +79,12 @@ cleanup() {
   set +e
   if [ "$status" -ne 0 ] && [ "${#STACKS[@]}" -gt 0 ]; then
     diagnose
+  fi
+  # The background check may still be starting its stack. Stop it and wait, so
+  # that its "up" cannot run after the "down" below and leave containers behind.
+  if [ -n "$BADPW_PID" ]; then
+    pkill -TERM -P "$BADPW_PID" 2>/dev/null
+    wait "$BADPW_PID" 2>/dev/null
   fi
   local stack
   for stack in "${STACKS[@]}"; do
@@ -134,7 +143,7 @@ expect_config_error() {
 
 check_missing_settings() {
   local setting stack
-  log "Compose must refuse a missing settings file and missing values"
+  log "Compose must refuse when there is no .env file at all, and when values are missing"
   mkdir -p "$TMP/config"
   expect_config_error config "cp .env.example .env"
   : >"$TMP/config/.env"
@@ -148,6 +157,20 @@ check_missing_settings() {
     grep -v "^$setting=" "$TMP/$stack/.env" >"$TMP/$stack/.env.new"
     mv "$TMP/$stack/.env.new" "$TMP/$stack/.env"
     expect_config_error "$stack" "$setting is not set"
+  done
+}
+
+# The template is what a person has after "cp .env.example .env": the values
+# are there but empty, which Compose must refuse as well.
+check_template_is_refused() {
+  local setting
+  log "Compose must refuse the template as it ships"
+  mkdir -p "$TMP/template"
+  cp "$HERE/.env.example" "$TMP/template/.env"
+  for setting in "${REQUIRED_SETTINGS[@]}"; do
+    # The template sets CLIENT_IP_HEADER, the others are empty.
+    [ "$setting" = CLIENT_IP_HEADER ] && continue
+    expect_config_error template "$setting is not set"
   done
 }
 
@@ -212,6 +235,32 @@ check_isolation() {
   echo "db: no port, only the internal network"
 }
 
+# The project name in the file decides the names of the volumes. Another name
+# would give an existing installation empty volumes.
+check_project_name() {
+  local name
+  name=$(docker compose -f "$STACK_FILE" --project-directory "$TMP/main" config |
+    sed -n 's/^name: //p')
+  [ "$name" = signudoc-server ] ||
+    fail "the project name in docker-compose.yml is '$name', expected signudoc-server"
+  echo "project name: $name"
+}
+
+check_hardening() {
+  log "The app is published on 127.0.0.1 only, and the app containers are locked down"
+  local service id want="true [ALL] [no-new-privileges:true]" got
+  id=$(dc main ps --quiet app)
+  [ "$(docker port "$id" 3000/tcp)" = "127.0.0.1:$PORT" ] ||
+    fail "the app is published as '$(docker port "$id" 3000/tcp)', expected 127.0.0.1:$PORT"
+  for service in app migrate scheduler; do
+    id=$(dc main ps --all --quiet "$service")
+    got=$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' "$id")
+    [ "$got" = "$want" ] ||
+      fail "$service: read-only root, dropped capabilities and security options are '$got', expected '$want'"
+    echo "$service: read-only root, all capabilities dropped, no-new-privileges"
+  done
+}
+
 psql_db() {
   dc main exec -T db psql -U signudoc -d signudoc -v ON_ERROR_STOP=1 -tA -c "$1"
 }
@@ -260,7 +309,7 @@ check_scheduler_stops_fast() {
 # A password with @ / # cannot be part of the database address. The migration
 # has to fail, and the app must not start on a database it cannot reach.
 check_unusable_password() {
-  local migrate_id exit_code running
+  local migrate_id exit_code running migrate_log
   if dc badpw up --detach >"$TMP/badpw-up.log" 2>&1; then
     fail "the stack started although the password cannot be part of the database address"
   fi
@@ -272,7 +321,12 @@ check_unusable_password() {
   if grep -qx app <<<"$running"; then
     fail "badpw: the app is running"
   fi
-  echo "badpw: migrate exited with $exit_code, the app did not start"
+  # The password is cut at the @ and the rest is read as a host name. A wrong
+  # password or a database that is not ready would fail differently.
+  migrate_log=$(docker logs "$migrate_id" 2>&1)
+  grep -Fq "hostname: 'b'" <<<"$migrate_log" ||
+    fail "badpw: the migrate log does not show that the address was split at the password"
+  echo "badpw: migrate exited with $exit_code because the address was split at the password, the app did not start"
 }
 
 main() {
@@ -281,14 +335,16 @@ main() {
   require_image "$SIGNUDOC_MIGRATE_IMAGE"
   PORT=$(free_port)
 
+  log "Run $RUN_ID"
   check_missing_settings
+  check_template_is_refused
 
   # The wrong-password stack needs little memory and runs next to the main one.
   log "Starting the stack with an unusable database password in the background"
   new_stack badpw "$(free_port)" 'a@b/c#d'
   STACKS+=(badpw)
   check_unusable_password >"$TMP/badpw.log" 2>&1 &
-  local badpw_pid=$!
+  BADPW_PID=$!
 
   new_stack main "$PORT"
   STACKS+=(main)
@@ -297,13 +353,15 @@ main() {
   expect_status /api/health/ready 204
   expect_status /setup 200
 
+  check_project_name
+  check_hardening
   check_jobs
   check_isolation
   check_data_survives_restart
   check_scheduler_stops_fast
 
   log "Result of the unusable password check"
-  wait "$badpw_pid" || {
+  wait "$BADPW_PID" || {
     cat "$TMP/badpw.log" >&2
     fail "the unusable password check failed"
   }
