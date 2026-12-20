@@ -305,47 +305,66 @@ Migrations only go forward. Start the same app version as the dump's or a newer 
 
 The commands use the PostgreSQL pod from the quick start, `postgres-0`, with the user `signudoc`, who may create and rename databases. Your database role needs the same rights. With a managed service or a database operator, use its own tools for the new database and the rename, or an admin role.
 
-Take the dump while the app is running. With local storage, also copy the document files into `documents/`:
+Take the dump while the app is running. With local storage, also copy the document files. The command blocks in this section are chained with `&&`, so each stops at the first command that fails. Run what is left, not the whole block again, after you have fixed the cause.
 
 ```bash
-kubectl -n signudoc exec postgres-0 -- pg_dump -U signudoc -d signudoc --format=custom > signudoc.dump
-mkdir -p documents
-kubectl -n signudoc exec deploy/signudoc -- tar -C /app/.data/storage -cf - . | tar -C documents -xf -
+backup="$HOME/signudoc-backups/$(date +%Y-%m-%d-%H%M%S)" &&
+mkdir -p -m 700 "$backup" &&
+kubectl -n signudoc exec postgres-0 -- pg_dump -U signudoc -d signudoc --format=custom > "$backup/signudoc.dump" &&
+kubectl -n signudoc exec deploy/signudoc -- tar -C /app/.data/storage -cf - . > "$backup/documents.tar" &&
+kubectl -n signudoc exec -i postgres-0 -- pg_restore -f /dev/null < "$backup/signudoc.dump" &&
+tar -tf "$backup/documents.tar" > /dev/null &&
+echo "Backup complete and readable: $backup"
 ```
 
-To restore, stop the app first and wait until its pods are gone. A database cannot be renamed while a connection to it is open. On a new cluster, install the chart first, with the ingress off, and scale the app down at once. The install creates the claim and applies the migrations to the empty database, which the restore then replaces by name.
+The last two commands read the whole dump and the whole archive, so a copy that was cut off is refused. Only the `Backup complete` line means the backup is good. Skip the `documents.tar` lines with object storage.
+
+To restore, check the dump, then stop the app and wait until its pods are gone. A database cannot be renamed while a connection to it is open. On a new cluster, install the chart first, with the ingress off, and scale the app down at once. The install creates the claim and applies the migrations to the empty database, which the restore then replaces by name. Replace `<folder>` with the name of the backup folder.
 
 ```bash
-kubectl -n signudoc scale deployment/signudoc --replicas=0
+backup="$HOME/signudoc-backups/<folder>"
+test -s "$backup/signudoc.dump" &&
+kubectl -n signudoc exec -i postgres-0 -- pg_restore -f /dev/null < "$backup/signudoc.dump" &&
+kubectl -n signudoc scale deployment/signudoc --replicas=0 &&
 kubectl -n signudoc wait --for=delete pod -l app.kubernetes.io/name=signudoc --timeout=120s
 ```
 
 If `kubectl wait` prints `no matching resources found`, the pods are already gone.
 
-Create the new database and restore the dump into it in one transaction, then swap the names. Run the rename from the `postgres` database.
+Create the new database and restore the dump into it in one transaction. The last command prints the number of accounts in it. Expect the number the install had when the backup was made. An error instead, or 0 for an install that had accounts, means the restore failed: do not go on. The empty `signudoc_restored` stays behind, so run `DROP DATABASE signudoc_restored` before you try again. The live database has not been touched up to here.
 
 ```bash
 kubectl -n signudoc exec postgres-0 -- psql -U signudoc -d postgres \
-  -v ON_ERROR_STOP=1 -c 'CREATE DATABASE signudoc_restored'
+  -v ON_ERROR_STOP=1 -c 'CREATE DATABASE signudoc_restored' &&
 kubectl -n signudoc exec -i postgres-0 -- pg_restore -U signudoc -d signudoc_restored \
-  --no-owner --single-transaction < signudoc.dump
+  --no-owner --single-transaction < "$backup/signudoc.dump" &&
+kubectl -n signudoc exec postgres-0 -- psql -U signudoc -d signudoc_restored -tA \
+  -c 'SELECT count(*) FROM "user"'
+```
+
+Swap the names, run from the `postgres` database. The block refuses to run when `signudoc_restored` holds no accounts, and both renames are one statement, so either both happen or neither does.
+
+```bash
+test "$(kubectl -n signudoc exec postgres-0 -- psql -U signudoc -d signudoc_restored -tA \
+  -c 'SELECT count(*) FROM "user"')" -gt 0 &&
 kubectl -n signudoc exec postgres-0 -- psql -U signudoc -d postgres -v ON_ERROR_STOP=1 \
-  -c 'ALTER DATABASE signudoc RENAME TO signudoc_before_restore' \
-  -c 'ALTER DATABASE signudoc_restored RENAME TO signudoc'
+  -c 'ALTER DATABASE signudoc RENAME TO signudoc_before_restore; ALTER DATABASE signudoc_restored RENAME TO signudoc' &&
+echo "Restored database is in place"
 ```
 
 Bring the schema up to date while the app is still off. The statements that revoke sessions and signing links, which come next, are written for the current schema and fail on a dump from an older release. This runs the chart's own migration Job, rendered with your values so that the database URL, CA mounts and settings are the same as in an upgrade. It assumes `migration.mode: helm`.
 
 ```bash
 helm template signudoc ./charts/signudoc --namespace signudoc \
-  -f values-production.yaml --show-only templates/migration.yaml | kubectl -n signudoc apply -f -
-kubectl -n signudoc wait --for=condition=Complete job/signudoc-migrate --timeout=10m
+  -f values-production.yaml --show-only templates/migration.yaml | kubectl -n signudoc apply -f - &&
+kubectl -n signudoc wait --for=condition=Complete job/signudoc-migrate --timeout=10m &&
 kubectl -n signudoc delete job/signudoc-migrate
 ```
 
 Revoke sessions and signing links. A restored dump brings back every session and signing link that existed when it was made, so the SQL in [Restore a database dump of your own](backup-and-restore.md#restore-a-database-dump-of-your-own) is required. Save its statements as `revoke.sql`.
 
 ```bash
+test -s revoke.sql &&
 kubectl -n signudoc exec -i postgres-0 -- psql -U signudoc -d signudoc \
   -v ON_ERROR_STOP=1 < revoke.sql
 ```
@@ -353,7 +372,7 @@ kubectl -n signudoc exec -i postgres-0 -- psql -U signudoc -d signudoc \
 With local storage, put the document files back on the volume. This pod mounts the chart's claim. Use the claim name and the image of your install:
 
 ```bash
-kubectl -n signudoc apply -f - <<'EOF'
+kubectl -n signudoc apply -f - <<'EOF' &&
 apiVersion: v1
 kind: Pod
 metadata:
@@ -371,10 +390,12 @@ spec:
     - name: documents
       persistentVolumeClaim: { claimName: signudoc-documents }
 EOF
-kubectl -n signudoc wait --for=condition=Ready pod/restore-files --timeout=120s
-kubectl -n signudoc cp documents/. restore-files:/app/.data/storage
+kubectl -n signudoc wait --for=condition=Ready pod/restore-files --timeout=120s &&
+kubectl -n signudoc exec -i restore-files -- tar -C /app/.data/storage -xf - < "$backup/documents.tar" &&
 kubectl -n signudoc delete pod restore-files
 ```
+
+If the block stops after the pod exists, delete it with `kubectl -n signudoc delete pod restore-files` before you run the block again. Files that are already on the volume stay, including files of documents that are newer than the backup: nothing deletes them.
 
 Finally, run the `helm upgrade` you use for updates, with the image tag of the version you want to run. It starts the app again and waits until it is ready. The migration Job has nothing left to apply.
 
