@@ -36,15 +36,23 @@ describe("startScheduler", () => {
 
   // Lets promise callbacks run without moving the mocked clock.
   const settle = () => new Promise((resolve) => setImmediate(resolve));
+  // Moves the mocked clock in steps of 30 seconds. The scheduler sleeps at
+  // most 60 seconds at a time, and a timer set during a tick does not fire in
+  // that same tick.
   const tick = async (ms) => {
-    mock.timers.tick(ms);
-    await settle();
+    for (let left = ms; left > 0; left -= 30_000) {
+      mock.timers.tick(Math.min(left, 30_000));
+      await settle();
+    }
   };
+  const at = (iso) => mock.timers.setTime(Date.parse(iso));
+  const times = [];
   const count = (job) => calls.filter((name) => name === job).length;
   const start = (runJob) =>
     startScheduler({
       runJob: (job) => {
         calls.push(job);
+        times.push(`${job} ${new Date().toISOString().slice(11, 16)}`);
         return runJob(job);
       },
       log: (line) => lines.push(line),
@@ -59,6 +67,7 @@ describe("startScheduler", () => {
     controller = new AbortController();
     lines = [];
     calls = [];
+    times.length = 0;
   });
 
   afterEach(() => {
@@ -162,6 +171,128 @@ describe("startScheduler", () => {
     controller.abort();
     await tick(48 * HOUR);
     assert.equal(calls.length, before);
+  });
+
+  test("runs once after the clock jumps over the due time", async () => {
+    start(async () => {});
+    await settle();
+    at("2026-12-19T09:30:00Z");
+    await tick(60_000);
+    assert.equal(count("retention"), 2);
+    await tick(10 * MINUTE);
+    assert.equal(count("retention"), 2);
+  });
+
+  test("never sleeps longer than a minute", async () => {
+    const delays = [];
+    const original = globalThis.setTimeout;
+    globalThis.setTimeout = (callback, delay, ...rest) => {
+      delays.push(delay);
+      return original(callback, delay, ...rest);
+    };
+    try {
+      start(async () => {});
+      await settle();
+      await tick(2 * HOUR);
+    } finally {
+      globalThis.setTimeout = original;
+    }
+    assert.ok(delays.length > 0);
+    assert.ok(
+      Math.max(...delays) <= MINUTE,
+      `longest sleep: ${Math.max(...delays)} ms`,
+    );
+  });
+
+  test("does not run when a timer wakes before the due time", async () => {
+    at("2026-12-19T08:50:00Z");
+    start(async () => {});
+    await settle();
+    // The timer wakes every minute, ten times before the due time.
+    await tick(9 * MINUTE + 30_000);
+    assert.equal(count("retention"), 1);
+    assert.equal(lines.filter((line) => line.includes("skipped")).length, 0);
+    await tick(MINUTE);
+    assert.equal(count("retention"), 2);
+    assert.equal(lines.filter((line) => line.includes("skipped")).length, 0);
+  });
+
+  test("tries a failed retention run again after 1, 5 and 15 minutes", async () => {
+    let attempts = 0;
+    start(async (job) => {
+      if (job === "retention" && ++attempts <= 2) throw new Error("not up");
+    });
+    await settle();
+    await tick(2 * HOUR);
+    const retention = times.filter((entry) => entry.startsWith("retention"));
+    assert.deepEqual(retention, [
+      "retention 08:00",
+      "retention 08:01",
+      "retention 08:06",
+      "retention 09:00",
+    ]);
+    assert.ok(lines.some((line) => line.includes("trying again in 1 minute")));
+    assert.ok(lines.some((line) => line.includes("trying again in 5 minutes")));
+  });
+
+  test("stops retrying a retention run after three retries", async () => {
+    start(async (job) => {
+      if (job === "retention") throw new Error("not up");
+    });
+    await settle();
+    await tick(59 * MINUTE);
+    const retention = times.filter((entry) => entry.startsWith("retention"));
+    assert.deepEqual(retention, [
+      "retention 08:00",
+      "retention 08:01",
+      "retention 08:06",
+      "retention 08:21",
+    ]);
+    assert.ok(
+      lines.some((line) =>
+        /retention failed.*next run at 2026-12-19T09:00:00/.test(line),
+      ),
+    );
+  });
+
+  test("a normal slot replaces a pending retry", async () => {
+    at("2026-12-19T08:50:00Z");
+    start(async (job) => {
+      if (job === "retention") throw new Error("not up");
+    });
+    await settle();
+    await tick(35 * MINUTE);
+    assert.deepEqual(
+      times.filter((entry) => entry.startsWith("retention")),
+      [
+        "retention 08:50",
+        "retention 08:51",
+        "retention 08:56",
+        "retention 09:00",
+        "retention 09:01",
+        "retention 09:06",
+        "retention 09:21",
+      ],
+    );
+  });
+
+  test("does not retry webhooks", async () => {
+    start(async (job) => {
+      if (job === "webhooks") throw new Error("not up");
+    });
+    await settle();
+    await tick(4 * MINUTE);
+    assert.equal(count("webhooks"), 1);
+  });
+
+  test("does not retry after abort", async () => {
+    start(async (job) => {
+      if (job === "retention") throw new Error("not up");
+    });
+    await settle();
+    controller.abort();
+    await tick(30 * MINUTE);
+    assert.equal(count("retention"), 1);
   });
 
   test("does not start when the signal is already aborted", async () => {

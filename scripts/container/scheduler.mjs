@@ -9,6 +9,9 @@ import { runJob } from "./run-job.mjs";
 
 const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
+// A timer sleeps at most this long and then looks at the clock again, so a
+// suspended host or a changed clock cannot make a run late by a whole day.
+const MAX_SLEEP_MS = MINUTE_MS;
 
 // Same times as the retention cron in vercel.json. The webhook queue is
 // delivered more often than there, so that deliveries are not held back.
@@ -17,11 +20,15 @@ const JOBS = [
     job: "retention",
     describe: "daily at 09:00 UTC",
     next: (now) => nextDailyRun(now, 9),
+    // After a reboot Docker starts all containers at once, and the start run
+    // can meet an app that is not up yet.
+    retryDelaysMs: [1, 5, 15].map((minutes) => minutes * MINUTE_MS),
   },
   {
     job: "webhooks",
     describe: "every 5 minutes",
     next: (now) => new Date(now.getTime() + 5 * MINUTE_MS),
+    retryDelaysMs: [],
   },
 ];
 
@@ -54,10 +61,10 @@ export function nextDailyRun(now, hourUtc) {
  * @param {AbortSignal} options.signal
  */
 export function startScheduler({ runJob, log = () => {}, signal }) {
-  const timers = new Set();
   const running = new Set();
+  const stops = [];
 
-  async function run(job) {
+  async function run(job, { retryDelaysMs }, state) {
     if (signal.aborted) return;
     if (running.has(job)) {
       log(`${job} skipped: the previous run is still going`);
@@ -67,37 +74,74 @@ export function startScheduler({ runJob, log = () => {}, signal }) {
     const startedAt = Date.now();
     try {
       await runJob(job);
+      state.failures = 0;
       log(`${job} completed in ${Date.now() - startedAt} ms`);
     } catch (error) {
-      log(
-        `${job} failed after ${Date.now() - startedAt} ms: ${error?.message ?? error}`,
-      );
+      const retryMs = retryDelaysMs[state.failures];
+      state.failures += 1;
+      const outcome = `${job} failed after ${Date.now() - startedAt} ms: ${error?.message ?? error}`;
+      if (retryMs === undefined) {
+        log(`${outcome}; next run at ${new Date(state.dueAt).toISOString()}`);
+      } else {
+        state.retryAt = Date.now() + retryMs;
+        log(`${outcome}; trying again in ${describeMinutes(retryMs)}`);
+        state.wake();
+      }
     } finally {
       running.delete(job);
     }
   }
 
-  function arm({ job, next }) {
-    if (signal.aborted) return;
-    const delay = Math.max(0, next(new Date()).getTime() - Date.now());
-    const timer = setTimeout(() => {
-      timers.delete(timer);
-      // The next run is set up first, so that nothing in this run can lose it.
-      arm({ job, next });
-      void run(job);
-    }, delay);
-    timers.add(timer);
+  // The due time is kept, not only a delay: the timer wakes up at least every
+  // minute and acts on the clock, so it is not affected by a long sleep.
+  function schedule(entry) {
+    const state = {
+      dueAt: entry.next(new Date()).getTime(),
+      retryAt: null,
+      failures: 0,
+      timer: undefined,
+      wake: () => sleep(),
+    };
+
+    function sleep() {
+      clearTimeout(state.timer);
+      if (signal.aborted) return;
+      const target = Math.min(state.dueAt, state.retryAt ?? Infinity);
+      const delay = Math.min(Math.max(target - Date.now(), 0), MAX_SLEEP_MS);
+      state.timer = setTimeout(onTimer, delay);
+    }
+
+    function onTimer() {
+      const now = Date.now();
+      if (now >= state.dueAt) {
+        state.dueAt = entry
+          .next(new Date(Math.max(now, state.dueAt)))
+          .getTime();
+        // The normal slot replaces a pending retry.
+        state.retryAt = null;
+        state.failures = 0;
+        void run(entry.job, entry, state);
+      } else if (state.retryAt !== null && now >= state.retryAt) {
+        state.retryAt = null;
+        void run(entry.job, entry, state);
+      }
+      sleep();
+    }
+
+    stops.push(() => clearTimeout(state.timer));
+    void run(entry.job, entry, state);
+    sleep();
   }
 
   signal.addEventListener("abort", () => {
-    for (const timer of timers) clearTimeout(timer);
-    timers.clear();
+    for (const stop of stops) stop();
   });
+  JOBS.forEach(schedule);
+}
 
-  for (const entry of JOBS) {
-    void run(entry.job);
-    arm(entry);
-  }
+function describeMinutes(ms) {
+  const minutes = ms / MINUTE_MS;
+  return `${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
 function main() {
@@ -123,15 +167,7 @@ function main() {
     `scheduler started: ${JOBS.map((entry) => `${entry.job} ${entry.describe}`).join(", ")}`,
   );
   startScheduler({
-    runJob: async (job) => {
-      try {
-        await runJob({ job, baseUrl, secret });
-      } catch (error) {
-        throw new Error(
-          String(error?.message ?? error).replaceAll(secret, "[redacted]"),
-        );
-      }
-    },
+    runJob: (job) => runJob({ job, baseUrl, secret }),
     log,
     signal: controller.signal,
   });
