@@ -31,7 +31,7 @@ spec:
       {{- end }}
       containers:
         - name: migrate
-          image: {{ printf "%s:%s" (default .Values.image.repository .Values.migration.image.repository) (default (printf "%s-migrate" (include "signudoc.imageTag" .)) .Values.migration.image.tag) | quote }}
+          image: {{ include "signudoc.migrationImage" . | quote }}
           imagePullPolicy: {{ .Values.migration.image.pullPolicy }}
           securityContext:
             {{- include "signudoc.containerSecurityContext" . | nindent 12 }}

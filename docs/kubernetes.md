@@ -47,7 +47,7 @@ helm upgrade --install signudoc ./charts/signudoc --namespace signudoc \
   --wait --timeout 10m
 ```
 
-The PostgreSQL manifest and the chart can be applied one right after the other. The migration Job retries while the database starts, up to `migration.backoffLimit` times.
+The PostgreSQL manifest comes from the test folder of the chart and starts the server 30 seconds late on purpose, to test the retry described next. The manifest and the chart can be applied one right after the other. The migration Job retries while the database starts, up to `migration.backoffLimit` times.
 
 Open the app and read the setup token:
 
@@ -74,7 +74,7 @@ docker push "$image:$version"
 docker push "$image:$version-migrate"
 ```
 
-Set `image.repository` and `image.tag` in the chart values. The migration Job uses the same repository with the tag `<tag>-migrate`. Set `migration.image` if you use another repository or tag convention, and `imagePullSecrets` for a private registry. If `image.tag` pins a digest, as in `0.9.9@sha256:<digest>`, the chart cannot derive the migration image from it and refuses to render until you set `migration.image.tag` to the migration image's own tag and digest, for example `0.9.9-migrate@sha256:<digest>`.
+Set `image.repository` and `image.tag` in the chart values. `image.repository` has no default, and the chart refuses to render without it. The migration Job uses the same repository with the tag `<tag>-migrate`. Set `migration.image` if you use another repository or tag convention, and `imagePullSecrets` for a private registry. If `image.tag` pins a digest, as in `0.9.9@sha256:<digest>`, the chart cannot derive the migration image from it and refuses to render until you set `migration.image.tag` to the migration image's own tag and digest, for example `0.9.9-migrate@sha256:<digest>`.
 
 The images use Node.js 24 on Debian slim and run as the numeric UID/GID 1000, so `runAsNonRoot` works without `runAsUser`. The runner starts the Next.js standalone server on port 3000 and includes public assets, static bundles, PDF fonts and WebAssembly. The migrator runs `node db/migrate.mjs` with the production dependencies and SQL migrations. The builds need no database or application secrets. The Docker build accepts a `NODE_IMAGE` override if you pin the base to a digest.
 
@@ -319,6 +319,8 @@ kubectl -n signudoc scale deployment/signudoc --replicas=0
 kubectl -n signudoc wait --for=delete pod -l app.kubernetes.io/name=signudoc --timeout=120s
 ```
 
+If `kubectl wait` prints `no matching resources found`, the pods are already gone.
+
 Create the new database and restore the dump into it in one transaction, then swap the names. Run the rename from the `postgres` database.
 
 ```bash
@@ -417,6 +419,6 @@ Every value is documented in [`values.yaml`](../charts/signudoc/values.yaml).
 
 ## Validate chart changes
 
-With Node.js 24, Helm and [Mike Farah's yq](https://github.com/mikefarah/yq) v4 installed, run `node charts/signudoc/tests/validate.mjs`. It lints and renders the chart locally and checks the scheduled request against a local HTTP server.
+With Node.js 24, Helm and [Mike Farah's yq](https://github.com/mikefarah/yq) v4 installed, run `node charts/signudoc/tests/validate.mjs`. It lints and renders the chart locally, with the settings that the chart accepts and refuses. The test of the scheduled request is in `scripts/container/run-job.test.mjs` and runs with `npm test`. CI runs `validate.mjs` with Helm 3 and Helm 4.
 
-To install the chart on a real cluster, build both images as `signudoc:dev` and `signudoc:dev-migrate` and run `bash charts/signudoc/tests/kind/smoke.sh`. It needs Docker, kind, kubectl, Helm, jq, curl and OpenSSL. It creates a kind cluster with its own kubeconfig, installs PostgreSQL and the chart, checks the health routes, runs both CronJobs, upgrades with a new pod, and deletes the cluster again. The workflow `.github/workflows/containers.yml` runs the same script on pull requests. Set `KEEP_CLUSTER=1` to keep the cluster for debugging.
+To install the chart on a real cluster, build both images as `signudoc:dev` and `signudoc:dev-migrate` and run `bash charts/signudoc/tests/kind/smoke.sh`. It needs Docker, kind, kubectl, Helm, jq, curl and OpenSSL. It creates a kind cluster with its own kubeconfig, installs PostgreSQL and the chart, checks the health routes and that the PDF fonts and the WebAssembly file exist in the app image, runs both CronJobs, upgrades with a new pod, and deletes the cluster again. The workflow `.github/workflows/containers.yml` runs the same script on pull requests. Set `KEEP_CLUSTER=1` to keep the cluster for debugging.

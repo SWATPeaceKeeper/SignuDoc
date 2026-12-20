@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,10 +14,29 @@ const azure = [
   "--set",
   "storage.driver=azure,storage.azure.accountUrl=https://signudoc.blob.core.windows.net",
 ];
+// The chart and the package declare the same version.
+const packageVersion = JSON.parse(
+  readFileSync(new URL("../../../package.json", import.meta.url), "utf8"),
+).version;
+const appVersion = execFileSync(
+  "yq",
+  [".appVersion", join(chart, "Chart.yaml")],
+  {
+    encoding: "utf8",
+  },
+).trim();
+assert.equal(
+  appVersion,
+  packageVersion,
+  "Chart.yaml appVersion must equal the version in package.json",
+);
+const imageRepository = "registry.example.com/signudoc";
+// The chart refuses to render without image.repository, so every case sets it.
+const imageSetting = ["--set", `image.repository=${imageRepository}`];
 // The chart refuses to render without clientIpHeader, so every case sets it.
 const baseline = ["--set", "clientIpHeader=x-forwarded-for"];
 
-function renderBare(release, ...options) {
+function renderRaw(release, ...options) {
   const yaml = execFileSync("helm", ["template", release, chart, ...options], {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
@@ -27,6 +46,10 @@ function renderBare(release, ...options) {
     encoding: "utf8",
   });
   return documents.trim().split("\n").map(JSON.parse);
+}
+
+function renderBare(release, ...options) {
+  return renderRaw(release, ...imageSetting, ...options);
 }
 
 function renderRelease(release, ...options) {
@@ -81,10 +104,8 @@ for (const option of ["affinity", "nodeSelector", "tolerations"]) {
   assert.equal(localPod[option], undefined);
 }
 assert.equal(localDeployment.spec.replicas, 1);
-assert.deepEqual(localDeployment.spec.strategy, {
-  type: "Recreate",
-  rollingUpdate: null,
-});
+// No rollingUpdate settings: the API server rejects them with Recreate.
+assert.deepEqual(localDeployment.spec.strategy, { type: "Recreate" });
 const localClaim = workload(local, "PersistentVolumeClaim");
 assert.deepEqual(localClaim.spec.accessModes, ["ReadWriteOnce"]);
 assert.equal(
@@ -127,13 +148,15 @@ for (const [setting, error] of [
 
 const external = render(...scaledBlob);
 assert.ok(!external.some(({ kind }) => kind === "PersistentVolumeClaim"));
+// The defaults are written out so that Helm 4 owns the fields and removes
+// them when an upgrade switches to Recreate.
 assert.deepEqual(workload(external, "Deployment").spec.strategy, {
   type: "RollingUpdate",
+  rollingUpdate: { maxSurge: "25%", maxUnavailable: "25%" },
 });
 const externalRecreate = render(...scaledBlob, "--set", "strategy=Recreate");
 assert.deepEqual(workload(externalRecreate, "Deployment").spec.strategy, {
   type: "Recreate",
-  rollingUpdate: null,
 });
 assert.equal(workload(external, "HorizontalPodAutoscaler").spec.minReplicas, 1);
 assert.equal(
@@ -289,6 +312,40 @@ assert.ok(
 
 // Required and validated values.
 assert.throws(() => renderBare("demo"), /clientIpHeader is required/);
+for (const options of [
+  [],
+  ["--set", "image.repository="],
+  ["--set", "migration.mode=disabled"],
+]) {
+  assert.throws(
+    () => renderRaw("demo", ...baseline, ...options),
+    /image\.repository is not set.*"Build the images" in docs\/kubernetes\.md/,
+    `no image.repository, options ${options.join(" ")}`,
+  );
+}
+const imageNames = (objects) =>
+  Object.fromEntries(
+    [
+      ["app", workload(objects, "Deployment")],
+      ["migrate", workload(objects, "Job")],
+      ["retention", objects.find(({ kind }) => kind === "CronJob")],
+    ].map(([name, object]) => [name, allContainers([object])[0].image]),
+  );
+assert.deepEqual(imageNames(local), {
+  app: `${imageRepository}:${appVersion}`,
+  migrate: `${imageRepository}:${appVersion}-migrate`,
+  retention: `${imageRepository}:${appVersion}`,
+});
+assert.deepEqual(
+  imageNames(
+    render("--set", "migration.image.repository=registry.example.com/migrate"),
+  ),
+  {
+    app: `${imageRepository}:${appVersion}`,
+    migrate: `registry.example.com/migrate:${appVersion}-migrate`,
+    retention: `${imageRepository}:${appVersion}`,
+  },
+);
 assert.throws(
   () => render("--set", "appUrl=http://sign.example.org"),
   /appUrl must use https/,
@@ -518,12 +575,18 @@ for (const [name, hint] of [
   ["SETUP_TOKEN", /existingSecret/],
   [
     "DATABASE_URL_UNPOOLED",
-    /existingSecret or extraEnv.*not a ConfigMap.*password/,
+    /Use existingSecret or extraEnv with a secretKeyRef\. The URL holds a password, which does not belong in a ConfigMap\./,
   ],
 ]) {
   assert.throws(() => render("--set", `config.${name}=x`), hint, name);
 }
-for (const name of ["CLIENT_IP_HEADER", "STRICT_SECRETS", "TRUSTED_PROXIES"]) {
+// APP_URL in extraEnv would bypass the https check of appUrl.
+for (const name of [
+  "APP_URL",
+  "CLIENT_IP_HEADER",
+  "STRICT_SECRETS",
+  "TRUSTED_PROXIES",
+]) {
   assert.throws(
     () => render("--set", `extraEnv[0].name=${name},extraEnv[0].value=x`),
     /managed by the chart/,
@@ -589,11 +652,30 @@ assert.equal(
   ).length,
   1,
 );
+// An image tag of digits only, such as a short commit hash, is a number in a
+// values file and must not render as 1.23456789012e+11.
+const digitsFile = join(valuesDir, "digits.yaml");
+writeFileSync(
+  digitsFile,
+  "image:\n  tag: 123456789012\nmigration:\n  image:\n    tag: 987654321098\n",
+);
+assert.deepEqual(imageNames(render("-f", digitsFile)), {
+  app: `${imageRepository}:123456789012`,
+  migrate: `${imageRepository}:987654321098`,
+  retention: `${imageRepository}:123456789012`,
+});
+const digitsOnly = join(valuesDir, "digits-app-only.yaml");
+writeFileSync(digitsOnly, "image:\n  tag: 123456789012\n");
+assert.equal(
+  imageNames(render("-f", digitsOnly)).migrate,
+  `${imageRepository}:123456789012-migrate`,
+);
 const nullHeaderFile = join(valuesDir, "null-header.yaml");
 const nullConfigFile = join(valuesDir, "null-config.yaml");
 writeFileSync(nullHeaderFile, "clientIpHeader: null\n");
 writeFileSync(nullConfigFile, "config:\n  FOO: null\n  KEEP: yes-it-stays\n");
-// Only the values file sets the header here, since --set would override it.
+// The first two cases are an empty and a blank value set with --set. Only the
+// third is a null, which a values file can express and --set cannot.
 for (const options of [
   ["--set", "clientIpHeader=   "],
   ["--set", "clientIpHeader="],
@@ -784,8 +866,10 @@ for (const options of [
   azure,
   ["--set", "storage.existingClaim=documents"],
 ]) {
-  execFileSync("helm", ["lint", "--strict", chart, ...baseline, ...options], {
-    stdio: "inherit",
-  });
+  execFileSync(
+    "helm",
+    ["lint", "--strict", chart, ...imageSetting, ...baseline, ...options],
+    { stdio: "inherit" },
+  );
 }
 console.log("Chart rendering checks passed.");

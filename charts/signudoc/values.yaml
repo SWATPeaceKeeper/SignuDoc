@@ -1,5 +1,7 @@
 image:
-  repository: ghcr.io/nyllon-software/signudoc
+  # Required. The repository you pushed the app image to. No images are published
+  # yet: see "Build the images" in docs/kubernetes.md.
+  repository: ""
   tag: "" # Defaults to appVersion.
   pullPolicy: IfNotPresent
 imagePullSecrets: []

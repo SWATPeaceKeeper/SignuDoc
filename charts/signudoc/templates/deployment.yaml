@@ -12,9 +12,12 @@ spec:
   strategy:
     {{- $strategy := include "signudoc.strategy" . }}
     type: {{ $strategy }}
-    {{- if eq $strategy "Recreate" }}
-    # Clear any server-defaulted settings on a Helm upgrade from RollingUpdate.
-    rollingUpdate: null
+    {{- if eq $strategy "RollingUpdate" }}
+    # The Kubernetes defaults, written out so that Helm owns the fields. An upgrade
+    # to Recreate then removes them: Helm 4 cannot remove fields the server added.
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
     {{- end }}
   selector:
     matchLabels:
@@ -55,7 +58,7 @@ spec:
       {{- end }}
       containers:
         - name: app
-          image: {{ printf "%s:%s" .Values.image.repository (include "signudoc.imageTag" .) | quote }}
+          image: {{ printf "%s:%s" (include "signudoc.imageRepository" .) (include "signudoc.imageTag" .) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           securityContext:
             {{- include "signudoc.containerSecurityContext" . | nindent 12 }}

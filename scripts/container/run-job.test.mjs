@@ -190,7 +190,6 @@ test("runJob: an unknown job names the allowed ones and sends nothing", async ()
 });
 
 test("runJob: a slow response fails with a timeout naming the job", async () => {
-  serve(200, webhooksReport);
   const slow = createServer(() => {});
   slow.listen(0, "127.0.0.1");
   await once(slow, "listening");

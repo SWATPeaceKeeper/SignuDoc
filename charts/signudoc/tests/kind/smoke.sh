@@ -23,6 +23,7 @@ set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 CHART="$HERE/../.."
+PDF_FONTS_SOURCE="$HERE/../../../../src/lib/services/pdf-fonts.ts"
 RUNNER_IMAGE=${RUNNER_IMAGE:-signudoc:dev}
 MIGRATE_IMAGE=${MIGRATE_IMAGE:-signudoc:dev-migrate}
 # The default node image of kind v0.33.0, Kubernetes 1.37.0.
@@ -281,6 +282,38 @@ check_data_survives_upgrade() {
   expect_status /api/health/ready 204
 }
 
+# Prints the files that src/lib/services/pdf-fonts.ts reads at run time, as
+# paths below the working directory of the app. It reads the paths from the
+# module, so that a new font or a moved file is checked without a change here.
+pdf_runtime_files() {
+  local directory fonts subsetter
+  [ -r "$PDF_FONTS_SOURCE" ] || fail "cannot read $PDF_FONTS_SOURCE"
+  directory=$(sed -n 's/^const FONT_DIRECTORY = path.join(process.cwd(), \(.*\));$/\1/p' "$PDF_FONTS_SOURCE" |
+    grep -o '"[^"]*"' | tr -d '"' | paste -sd/ -)
+  fonts=$(grep -o 'path.join(FONT_DIRECTORY, "[^"]*")' "$PDF_FONTS_SOURCE" | sed 's/.*, "//; s/")$//')
+  subsetter=$(awk '/^const SUBSETTER_PATH = path.join\($/ {inside = 1; next} inside && /^\);$/ {exit} inside' "$PDF_FONTS_SOURCE" |
+    grep -o '"[^"]*"' | tr -d '"' | paste -sd/ -)
+  if [ -z "$directory" ] || [ -z "$fonts" ] || [ -z "$subsetter" ]; then
+    fail "found no font files or subsetter in $PDF_FONTS_SOURCE: update pdf_runtime_files in this script"
+  fi
+  printf '%s\n' "$fonts" | sed "s|^|$directory/|"
+  printf '%s\n' "$subsetter"
+}
+
+# Finishing a document reads fonts and a WebAssembly file from the image. No
+# other test notices if one is missing.
+check_pdf_files() {
+  local files file count=0
+  # An assignment keeps the exit status of the command, so a failure stops the script.
+  files=$(pdf_runtime_files)
+  while read -r file; do
+    kubectl -n "$NS" exec deploy/signudoc -- test -s "/app/$file" ||
+      fail "/app/$file is missing or empty in the app image: finishing a document would fail"
+    count=$((count + 1))
+  done <<<"$files"
+  echo "all $count files that pdf-fonts.ts reads exist in the app image and are not empty"
+}
+
 describe_no_token_pod() {
   kubectl -n "$NS_NO_TOKEN" describe pod -l app.kubernetes.io/name=signudoc
 }
@@ -314,6 +347,8 @@ main() {
   log "Health and setup page"
   expect_status /api/health/ready 204
   expect_status /setup 200
+  log "PDF fonts and subsetter in the app image"
+  check_pdf_files
 
   log "Scheduled jobs"
   run_cronjob signudoc-retention

@@ -17,8 +17,18 @@ app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end -}}
 
+{{- define "signudoc.imageRepository" -}}
+{{- required "image.repository is not set: set it to the repository you pushed the app image to, see \"Build the images\" in docs/kubernetes.md" .Values.image.repository -}}
+{{- end -}}
+
+{{- /* A tag of digits only, such as a short commit hash, is a float64 in a values file. */ -}}
 {{- define "signudoc.imageTag" -}}
-{{- default .Chart.AppVersion .Values.image.tag -}}
+{{- include "signudoc.envValue" (default .Chart.AppVersion .Values.image.tag) -}}
+{{- end -}}
+
+{{- define "signudoc.migrationImage" -}}
+{{- $tag := include "signudoc.envValue" .Values.migration.image.tag -}}
+{{- printf "%s:%s" (default (include "signudoc.imageRepository" .) .Values.migration.image.repository) (default (printf "%s-migrate" (include "signudoc.imageTag" .)) $tag) -}}
 {{- end -}}
 
 {{- /* Node selection for the migration Job and the CronJobs. Affinity is not shared:
@@ -61,6 +71,7 @@ capabilities:
 {{- /* Variables the chart sets itself, with the value to use instead (or empty). */ -}}
 {{- define "signudoc.managedEnv" -}}
 {{- dict
+  "APP_URL" "appUrl"
   "NODE_ENV" ""
   "PORT" ""
   "HOSTNAME" ""
@@ -191,9 +202,8 @@ would then point the migration at another database than the app. */ -}}
 {{- $managed := include "signudoc.managedEnv" . | fromJson -}}
 {{- $secrets := include "signudoc.secretEnvNames" . | fromJsonArray -}}
 {{- $hints := deepCopy $managed -}}
-{{- $_ := set $hints "APP_URL" "appUrl" -}}
 {{- /* Read by the migration Job from the Secret when present. */ -}}
-{{- $_ := set $hints "DATABASE_URL_UNPOOLED" "existingSecret or extraEnv with a secretKeyRef, not a ConfigMap, since it holds a password" -}}
+{{- $_ := set $hints "DATABASE_URL_UNPOOLED" "existingSecret or extraEnv with a secretKeyRef. The URL holds a password, which does not belong in a ConfigMap" -}}
 {{- range $secrets -}}
   {{- $_ := set $hints . "existingSecret (or extraEnv with a secretKeyRef)" -}}
 {{- end -}}
@@ -201,7 +211,7 @@ would then point the migration at another database than the app. */ -}}
   {{- if hasKey $hints $name -}}
     {{- $use := get $hints $name -}}
     {{- if $use -}}
-      {{- fail (printf "config.%s is managed by the chart. Use %s instead." $name $use) -}}
+      {{- fail (printf "config.%s is managed by the chart. Use %s." $name $use) -}}
     {{- end -}}
     {{- fail (printf "config.%s is set by the chart and cannot be changed." $name) -}}
   {{- end -}}
@@ -222,6 +232,7 @@ would then point the migration at another database than the app. */ -}}
 {{- include "signudoc.validateStorage" . -}}
 {{- include "signudoc.validateAddress" . -}}
 {{- include "signudoc.validateEnv" . -}}
+{{- $_ := include "signudoc.imageRepository" . -}}
 {{- if not (has .Values.migration.mode (list "helm" "argocd" "disabled")) -}}
   {{- fail "migration.mode must be helm, argocd, or disabled" -}}
 {{- end -}}
