@@ -15,6 +15,7 @@
 !scripts/
 !scripts/container/
 !scripts/container/run-job.mjs
+!scripts/container/scheduler.mjs
 !public/
 !public/**
 !src/

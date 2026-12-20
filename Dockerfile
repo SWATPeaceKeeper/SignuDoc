@@ -41,7 +41,7 @@ COPY --from=build /app/public ./public
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY LICENSES/Apache-2.0.txt LICENSES/HarfBuzz-COPYING.txt ./LICENSES/
 COPY --from=dependency-notices /app/LICENSES/npm ./LICENSES/npm
-COPY scripts/container/run-job.mjs ./scripts/container/run-job.mjs
+COPY scripts/container/run-job.mjs scripts/container/scheduler.mjs ./scripts/container/
 # These files are read at runtime, outside the JS bundle.
 COPY --from=build /app/src/assets/fonts ./src/assets/fonts
 COPY --from=build /app/node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm ./node_modules/harfbuzzjs/dist/harfbuzz-subset.wasm
