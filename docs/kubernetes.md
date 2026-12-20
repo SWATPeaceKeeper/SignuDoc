@@ -319,7 +319,7 @@ echo "Backup complete and readable: $backup"
 
 The last two commands read the whole dump and the whole archive, so a copy that was cut off is refused. Only the `Backup complete` line means the backup is good. Skip the `documents.tar` lines with object storage.
 
-To restore, check the dump, then stop the app and wait until its pods are gone. A database cannot be renamed while a connection to it is open. On a new cluster, install the chart first, with the ingress off, and scale the app down at once. The install creates the claim and applies the migrations to the empty database, which the restore then replaces by name. Replace `<folder>` with the name of the backup folder.
+To restore, check the dump, then stop the app and wait until its pods are gone. A database cannot be renamed while a connection to it is open. On a new cluster, install the chart first, with the ingress off, and scale the app down at once. The install creates the claim and applies the migrations to the empty database, which the restore then replaces by name. Replace `<folder>` with the name of the backup folder. Run the restore blocks in one terminal, since later blocks use `$backup`. In a new terminal, set it again.
 
 ```bash
 backup="$HOME/signudoc-backups/<folder>"
@@ -331,7 +331,7 @@ kubectl -n signudoc wait --for=delete pod -l app.kubernetes.io/name=signudoc --t
 
 If `kubectl wait` prints `no matching resources found`, the pods are already gone.
 
-Create the new database and restore the dump into it in one transaction. The last command prints the number of accounts in it. Expect the number the install had when the backup was made. An error instead, or 0 for an install that had accounts, means the restore failed: do not go on. The empty `signudoc_restored` stays behind, so run `DROP DATABASE signudoc_restored` before you try again. The live database has not been touched up to here.
+Create the new database and restore the dump into it in one transaction. The last command prints the number of accounts in it. Expect the number the install had when the backup was made. An error instead, or 0 for an install that had accounts, means the restore failed: do not go on. The empty `signudoc_restored` stays behind, so run `kubectl -n signudoc exec postgres-0 -- psql -U signudoc -d postgres -c 'DROP DATABASE signudoc_restored'` before you try again. The live database has not been touched up to here.
 
 ```bash
 kubectl -n signudoc exec postgres-0 -- psql -U signudoc -d postgres \
@@ -391,11 +391,11 @@ spec:
       persistentVolumeClaim: { claimName: signudoc-documents }
 EOF
 kubectl -n signudoc wait --for=condition=Ready pod/restore-files --timeout=120s &&
-kubectl -n signudoc exec -i restore-files -- tar -C /app/.data/storage -xf - < "$backup/documents.tar" &&
+kubectl -n signudoc exec -i restore-files -- tar -C /app/.data/storage --wildcards -xf - './?*' < "$backup/documents.tar" &&
 kubectl -n signudoc delete pod restore-files
 ```
 
-If the block stops after the pod exists, delete it with `kubectl -n signudoc delete pod restore-files` before you run the block again. Files that are already on the volume stay, including files of documents that are newer than the backup: nothing deletes them.
+The pattern leaves out the volume's root directory, which often belongs to root. An install without any documents has nothing to put back: tar then reports `Not found in archive`. If the block stops after the pod exists, delete it with `kubectl -n signudoc delete pod restore-files` before you run the block again. Files that are already on the volume stay, including files of documents that are newer than the backup: nothing deletes them.
 
 Finally, run the `helm upgrade` you use for updates, with the image tag of the version you want to run. It starts the app again and waits until it is ready. The migration Job has nothing left to apply.
 
