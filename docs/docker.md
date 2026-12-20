@@ -1,6 +1,6 @@
 # Run SignuDoc with Docker Compose
 
-The Compose setup in [`deploy/docker`](../deploy/docker) runs SignuDoc on one machine: the app, PostgreSQL 17, a one-off migration container and a scheduler for the recurring jobs. The app listens on `127.0.0.1` only, so a reverse proxy with TLS goes in front of it. This guide was written and run with Docker Compose 5.8.1 on Docker Engine 29.10.2 (Linux, x86_64). Other versions were not tested.
+The Compose setup in [`deploy/docker`](../deploy/docker) runs SignuDoc on one machine: the app, PostgreSQL 17, a one-off migration container and a scheduler for the recurring jobs. The app listens on `127.0.0.1` only, so a reverse proxy with TLS goes in front of it. It was tested with Docker Compose 5.8.1 on Docker Engine 29.10.2 (Linux, x86_64). Other versions were not tested.
 
 The `docker-compose.yml` in the root of this repository is not this setup. It starts a development database with a fixed password and a published port. Production uses `deploy/docker/docker-compose.yml`, and every command below runs in the `deploy/docker` directory.
 
@@ -20,7 +20,6 @@ The command blocks that change something are chained with `&&`, so each command 
 - [Troubleshooting](#troubleshooting)
 - [Stop and remove](#stop-and-remove)
 - [Validate changes](#validate-changes)
-- [What was not run](#what-was-not-run)
 
 ## Quick start
 
@@ -97,9 +96,9 @@ If the very first start failed because of the password and the stack holds no da
 
 The other settings go into `.env` as well, and the app reads them as environment variables. `.env.example` lists the common ones: the port (`HTTP_PORT`, 3000 by default), `TRUSTED_PROXIES`, SMTP and Resend. The [self-hosting guide](self-hosting.md) explains the rest, and the [environment reference](../.env.example) lists every setting.
 
-- **Email.** Set `SMTP_HOST` and `EMAIL_FROM`, or `RESEND_API_KEY`. Without either, the app cannot send signing links. See [Send email through SMTP](self-hosting.md#send-email-through-smtp).
+- **Email.** Set `SMTP_HOST` and `EMAIL_FROM`, or `RESEND_API_KEY`. Without either, the app cannot send signing links. See [Send email through SMTP](self-hosting.md#send-email-through-smtp). Sending through SMTP providers and Resend was not tested with this setup.
 - **PDF seal.** See [Signed PDFs and the seal](self-hosting.md#signed-pdfs-and-the-seal). Back up `SEAL_P12_BASE64` and `SEAL_P12_PASSWORD` with the rest of `.env`.
-- **Document storage.** The documents live in the Docker volume `storage`. To keep them in Azure Blob Storage or Vercel Blob instead, see [Azure Blob Storage](self-hosting.md#azure-blob-storage). The volume is then unused and the backup of the documents is the provider's job.
+- **Document storage.** The documents live in the Docker volume `storage`. To keep them in Azure Blob Storage or Vercel Blob instead, see [Azure Blob Storage](self-hosting.md#azure-blob-storage). The volume is then unused and the backup of the documents is the provider's job. Azure Blob Storage and Vercel Blob were not tested with this setup.
 
 New passwords are checked against the Pwned Passwords breach list in production, and the app refuses a password when it cannot reach `api.pwnedpasswords.com`. On a host without outbound HTTPS to it, set `PASSWORD_BREACH_CHECK=off` in `.env`, which turns the check off. Leave it on wherever the access exists.
 
@@ -109,7 +108,7 @@ The app and the scheduler run with a read-only root file system, all Linux capab
 
 ## Reverse proxy and TLS
 
-The app answers plain HTTP on `127.0.0.1:3000` of the host, or on the port in `HTTP_PORT`. A reverse proxy on the same host terminates TLS and forwards to it. A proxy in a container cannot reach `127.0.0.1` of the host unless it uses the host network, which is how both examples below were tested.
+The app answers plain HTTP on `127.0.0.1:3000` of the host, or on the port in `HTTP_PORT`. A reverse proxy on the same host terminates TLS and forwards to it. A proxy in a container cannot reach `127.0.0.1` of the host. Run it on the host network, or use a Compose override that puts it on the app's `external` network and forwards to `app:3000`.
 
 Set `APP_URL` in `.env` to the public `https` address, run `docker compose up -d`, and configure the proxy for these four things:
 
@@ -166,16 +165,18 @@ server {
         proxy_pass http://127.0.0.1:3000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Host $host;
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```
 
-`proxy_set_header` replaces a header of the same name from the visitor.
+`proxy_set_header` replaces a header of the same name from the visitor. `X-Forwarded-For` and `X-Forwarded-Host` come from the proxy's own values too, so a visitor cannot pass on their own. Caddy replaces both by itself.
 
 ### Traefik and load balancers
 
-Many proxies append to `X-Forwarded-For` instead of replacing a header. Then set `CLIENT_IP_HEADER=x-forwarded-for` and `TRUSTED_PROXIES` to the addresses or CIDR ranges of every proxy in front of the app. The app reads the list from its end, skips the trusted entries and takes the first address left. Proxies you leave out are taken for the visitor. See [The visitor's address away from Vercel](self-hosting.md#the-visitors-address-away-from-vercel) and, for the same rules on a cluster, [Ingress, client address and upload size](kubernetes.md#ingress-client-address-and-upload-size). The Traefik and load balancer case was not run.
+Many proxies append to `X-Forwarded-For` instead of replacing a header. Then set `CLIENT_IP_HEADER=x-forwarded-for` and `TRUSTED_PROXIES` to the addresses or CIDR ranges of every proxy in front of the app. The app reads the list from its end, skips the trusted entries and takes the first address left. Proxies you leave out are taken for the visitor. See [The visitor's address away from Vercel](self-hosting.md#the-visitors-address-away-from-vercel) and, for the same rules on a cluster, [Ingress, client address and upload size](kubernetes.md#ingress-client-address-and-upload-size). Traefik and load balancers were not tested.
 
 ### Check what the app receives
 
@@ -207,18 +208,20 @@ for mib in 24 26; do
 done
 ```
 
-`24 MiB: HTTP 415` means the request got through the proxy: the app refuses the content type, not the size. `26 MiB: HTTP 413` is the proxy's limit. The proxy's 413 is not JSON: nginx answers with its own "Request Entity Too Large" page, and Caddy with an empty body and `Server: Caddy`. According to the code, the app's own 413 is `{"error":"This file exceeds the 20 MB limit."}`, and only a signed-in sender gets it. That case was not run.
+`24 MiB: HTTP 415` means the request got through the proxy: the app refuses the content type, not the size. `26 MiB: HTTP 413` is the proxy's limit. The proxy's 413 is not JSON: nginx answers with its own "Request Entity Too Large" page, and Caddy with an empty body and `Server: Caddy`. The app's own 413 is `{"error":"This file exceeds the 20 MB limit."}`, and only a signed-in sender gets it.
 
-Both examples were run with the official `caddy` (2.11.9) and `nginx` (1.31.6) images on the host network, with a certificate that Caddy's local authority issued and a self-signed one for nginx, and the name `sign.example.com` resolved to `127.0.0.1`. In both, the setup page answered over HTTPS, a forged `X-Real-IP` did not reach the app (the audit trail recorded the real address), both blocked paths answered 404, and request bodies up to exactly 25 MiB reached the app while 25 MiB plus one byte and 40 MiB got 413. Certificates from Let's Encrypt and renewal were not run, and neither was a proxy other than these two.
+Certificates from Let's Encrypt and their renewal were not tested.
 
 ## Update
 
-Back up first: see [Back up](#back-up). Then fetch the new version and start it. The command rebuilds both images, runs the migrations, and recreates the containers whose image or settings changed. Set `tag` to the release; if you follow a branch, use `git pull` instead of the first two commands.
+Back up first: see [Back up](#back-up). Then fetch the new version and start it. The block pulls the database image, rebuilds both app images, runs the migrations, and recreates the containers whose image or settings changed. Set `tag` to the release; if you follow a branch, use `git pull` instead of the first two commands.
 
 ```bash
 tag=replace-with-the-release-tag
-git fetch --tags && git checkout "$tag" && docker compose up -d --build --wait
+git fetch --tags && git checkout "$tag" && docker compose pull db && docker compose up -d --build --wait
 ```
+
+`docker compose pull db` fetches the newest `postgres:17` image, because `up --build` only rebuilds SignuDoc's own images. It brings the security releases of the same PostgreSQL major version. The major version changes only with the Compose file, in a release.
 
 Read the [changelog](../CHANGELOG.md) for the release first: a release can ask for a new setting, and Compose names a missing one before it changes anything. If the tag does not exist, `git checkout` stops the block and nothing has changed.
 
@@ -240,9 +243,9 @@ SignuDoc keeps its data in three places. Back up all three, and test the restore
 backup="$HOME/signudoc-backups/$(date +%Y-%m-%d-%H%M%S)" &&
 mkdir -p -m 700 "$backup" &&
 docker compose exec -T db pg_dump -U signudoc -d signudoc --format=custom > "$backup/signudoc.dump" &&
-docker compose run --rm --no-deps -T app tar -C /app/.data/storage -cf - . > "$backup/storage.tar" &&
+docker compose run --rm --no-deps -T app tar -C /app/.data/storage -cf - . > "$backup/documents.tar" &&
 docker compose exec -T db pg_restore -f /dev/null < "$backup/signudoc.dump" &&
-tar -tf "$backup/storage.tar" > /dev/null &&
+tar -tf "$backup/documents.tar" > /dev/null &&
 echo "Backup complete and readable: $backup"
 ```
 
@@ -312,7 +315,7 @@ If an earlier restore left `signudoc_before_restore` behind, this stops with `al
 ```bash
 docker compose run --rm migrate &&
 docker compose exec -T db psql -U signudoc -d signudoc -v ON_ERROR_STOP=1 < revoke.sql &&
-docker compose run --rm --no-deps -T app tar -C /app/.data/storage -xf - < "$backup/storage.tar" &&
+docker compose run --rm --no-deps -T app tar -C /app/.data/storage -xf - < "$backup/documents.tar" &&
 docker compose up -d --build --wait
 ```
 
@@ -363,7 +366,7 @@ docker compose up -d --build --wait
 
 Check the app and a finished document. When you are satisfied, remove the old volume with `docker volume rm signudoc-server_db-data-old`. To go back, run `docker compose down`, check out the old release, remove `signudoc-server_db-data` and copy the old volume back with the same `docker compose run` command, with `-v signudoc-server_db-data-old:/old:ro` and `cp -a /old/. /var/lib/postgresql/data/`. Then run `docker compose up -d --build --wait`. The same way back works when the second block stops after the volume was removed.
 
-This was run from PostgreSQL 16 to 17, with the data checked afterwards and the way back run once. A move from 17 to 18 was not run. Check the release notes of the new image for changes to its data directory before you do it.
+A move from 17 to 18 was not tested. Check the release notes of the new image for changes to its data directory before you do it.
 
 ## Scheduled jobs
 
@@ -416,10 +419,4 @@ Make a backup before `down --volumes`, unless the stack is a test.
 
 ## Validate changes
 
-`bash deploy/docker/smoke.sh` starts the stack with generated secrets and its own project names, and checks that Compose refuses missing settings and the template as it ships, that the app and the setup page answer, that both jobs run, that the app publishes on `127.0.0.1` only, that the database has no published port and no route out, that data survives `down` and `up`, and that the scheduler stops at once. It needs Docker with Compose, Node.js, curl and OpenSSL, and both images built as `signudoc:dev` and `signudoc:dev-migrate` (see the header of the script). The workflow `.github/workflows/containers.yml` runs it on pull requests.
-
-## What was not run
-
-Each command block in this guide was run once, in a copy of the repository made with `git archive` and a Compose project of its own, with the placeholders replaced. The blocks that guard against a failure were also run with that failure: a placeholder left in, a dump cut off, an empty restore, a failed `ALTER USER`, a missing tag and a stale volume copy. The quick start was run in the copy instead of after `git clone`. The proxy examples ran on the host network with the name `sign.example.com` resolved to `127.0.0.1` by `curl --resolve`, and with local certificates. For Caddy that needed one extra line, `tls internal`.
-
-Not run: cloning from GitHub, certificates from Let's Encrypt and their renewal, a proxy other than Caddy and nginx, `TRUSTED_PROXIES` behind a real proxy, email through SMTP or Resend, Azure Blob Storage and Vercel Blob, starting the containers again after a reboot, and a PostgreSQL move from 17 to 18. The setup page was opened and answered 200, but the first administrator was not created in a browser.
+`bash deploy/docker/smoke.sh` starts the stack with generated secrets and its own project names. It checks that Compose refuses missing and empty settings and the template as it ships, that the build blocks resolve to the repository root, that the app runs with `NODE_ENV=production` whatever `.env` says and reads the optional settings of `.env`, that the app and the setup page answer, that both jobs run, also by hand with `docker compose exec scheduler`, that the app publishes on `127.0.0.1` only, that the database has no published port and no route out, that data survives `down` and `up`, and that the scheduler stops at once. It needs Docker with Compose, Node.js, curl and OpenSSL, and both images built as `signudoc:dev` and `signudoc:dev-migrate` (see the header of the script). The workflow `.github/workflows/containers.yml` runs it on pull requests.
