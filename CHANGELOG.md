@@ -38,7 +38,7 @@ release says when it does.
   required settings. docs/docker.md has a quick start, Caddy and nginx
   examples, and covers updates, backup, restore and moving to a new
   PostgreSQL major version. `deploy/docker/smoke.sh` tests the stack, and CI
-  runs it.
+  runs it. (Issue #192.)
 - docs/backup-and-restore.md says how to revoke sessions and signing links
   after restoring a database dump of your own, with the SQL that
   `npm run restore-backup` runs.

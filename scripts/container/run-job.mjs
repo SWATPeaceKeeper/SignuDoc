@@ -1,5 +1,5 @@
 // Calls one scheduled job endpoint of the app and fails unless the run
-// completed. Used by the Helm CronJobs.
+// completed. Used by the Helm CronJobs and the Docker Compose scheduler.
 // Plain Node, no packages: it runs from the production image.
 import { pathToFileURL } from "node:url";
 
