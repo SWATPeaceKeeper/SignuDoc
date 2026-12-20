@@ -89,7 +89,7 @@ docker compose up -d --wait &&
 rm .env.bak
 ```
 
-`.env.bak` keeps the old value until the stack has started with the new one. As in the quick start, the new password is in the process list while `sed` runs. If the block stops at `ALTER USER`, nothing has changed. If it stops after that, the database has the new password: once `.env` holds it, `docker compose up -d --wait` is all that is left.
+`.env.bak` keeps the old value until the stack has started with the new one. As in the quick start, the new password is in the process list while `sed` runs. If the block stops at `ALTER USER`, nothing has changed. If it stops after that, the database has the new password: once `.env` holds it, `docker compose up -d --wait` is all that is left. If `up --wait` fails, `.env.bak` still holds the old password: delete it when everything works.
 
 If the very first start failed because of the password and the stack holds no data yet, `docker compose down --volumes` and a new start is simpler.
 
@@ -248,7 +248,7 @@ echo "Backup complete and readable: $backup"
 
 The last two commands read the whole dump and the whole archive, so a copy that was cut off is refused. Only the `Backup complete` line means the backup is good: a folder without it holds an incomplete backup, so delete it and run the block again. The folder name has the time, so a second backup on the same day does not overwrite the first. `docker compose run --rm --no-deps` starts a single container from the app image with the `storage` volume, so it works while the app runs and while it is stopped.
 
-Take the dump first and the documents second. While the app runs, a document that is sent between the two copies can be in one of them and not in the other. To get two copies that agree exactly, stop the app for the minute the copies take, run the block, and start the app again:
+Take the dump first and the documents second. While the app runs, a document that is sent between the two copies can be in one of them and not in the other. To get two copies that agree exactly, stop the app for the minute the copies take, run the block, and start the app again, also when the block failed:
 
 ```bash
 docker compose stop app scheduler
@@ -266,7 +266,7 @@ A custom-format dump holds the whole schema, including the table that records ap
 
 Migrations only go forward. Run the same app version as the dump's or a newer one: the migrations bring an older dump up to date, and an older app version on a newer schema is not supported. Use the same `BETTER_AUTH_SECRET` as before, and keep the seal secrets.
 
-To restore on a new machine, check out the version and put the saved `.env` into `deploy/docker` first. Run the blocks in this order, one after the other, and do not run a plain `docker compose up -d` or `docker compose restart` before the last one: that would start the app and the scheduler, and the scheduler would run its jobs against a database that is only half restored.
+To restore on a new machine, check out the version and put the saved `.env` into `deploy/docker` first. Run the blocks in this order, one after the other, and do not run a plain `docker compose up -d` or `docker compose restart` before the last one: that would start the app and the scheduler, and the scheduler would run its jobs against a database that is only half restored. Run the blocks in one terminal, since later blocks use the variables of the first. In a new terminal, set them again.
 
 A restore brings back sessions and signing links, so the SQL in [Restore a database dump of your own](backup-and-restore.md#restore-a-database-dump-of-your-own) is required. Save its statements as `revoke.sql` in this directory first.
 
@@ -293,7 +293,7 @@ docker compose exec -T db psql -U signudoc -d signudoc_restored -tA \
   -c 'SELECT count(*) FROM "user"'
 ```
 
-Expect the number of accounts the install had when the backup was made (Settings, Organization, People). A message instead, or 0 for an install that had accounts, means the restore failed: do not go on. The empty `signudoc_restored` stays behind, so run `DROP DATABASE signudoc_restored` before you try again. The live database has not been touched up to here.
+Expect the number of accounts the install had when the backup was made (Settings, Organization, People). A message instead, or 0 for an install that had accounts, means the restore failed: do not go on. The empty `signudoc_restored` stays behind, so run `docker compose exec -T db psql -U signudoc -d postgres -c 'DROP DATABASE signudoc_restored'` before you try again. The live database has not been touched up to here.
 
 **3. Swap the names.** The block refuses to run when `signudoc_restored` holds no accounts. Both renames run as one statement, so either both happen or neither does. A database cannot be renamed while a connection to it is open, which is why the app is stopped.
 
@@ -327,7 +327,7 @@ docker compose exec -T db psql -U signudoc -d postgres \
 
 A new major version of PostgreSQL cannot open the data directory of the old one. When a release changes the `postgres` image in `docker-compose.yml` to a new major version, move the data with a dump. The old data volume stays until you have checked the new one. The commands assume you are still on the old release.
 
-**1. Prepare.** The block checks that the release exists, stops the app, takes a dump with the old server and reads all of it, stops the stack, copies the old data volume to a second volume with the old `db` service, and compares the copy with the original. Nothing is removed. Set `tag` to the release that carries the new image.
+**1. Prepare.** The block checks that the release exists, stops the app, takes a dump with the old server and reads all of it, stops the stack, copies the old data volume to a second volume with the old `db` service, and compares the copy with the original. Nothing is removed. Set `tag` to the release that carries the new image. Run both blocks in one terminal, since the second uses `$tag` and `$backup` from the first. In a new terminal, set them again.
 
 ```bash
 tag=replace-with-the-release-tag
@@ -348,9 +348,11 @@ echo "Dump and volume copy verified"
 
 If the block stops, nothing has been removed, but the app, or the whole stack after `docker compose down`, is stopped: `docker compose up -d` starts it again. A volume `signudoc-server_db-data-old` from an earlier attempt fails the comparison, because it differs from the data: remove it with `docker volume rm` and run the block again.
 
-**2. Move.** Only after the `verified` line. The block checks out the release, removes the old data volume, starts the new database, which creates an empty one, restores the dump into it, and starts everything. No migrations or revocation are needed: the data is the same as before.
+**2. Move.** Only after the `verified` line. The block first checks that `$tag` and the dump are set and that the volume copy exists, then checks out the release, removes the old data volume, starts the new database, which creates an empty one, restores the dump into it, and starts everything. No migrations or revocation are needed: the data is the same as before.
 
 ```bash
+test -n "$tag" && test -s "$backup/signudoc.dump" &&
+docker volume inspect signudoc-server_db-data-old > /dev/null &&
 git checkout "$tag" &&
 docker volume rm signudoc-server_db-data &&
 docker compose up -d --wait db &&
