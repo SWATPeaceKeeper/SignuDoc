@@ -817,7 +817,7 @@ const [retention, webhooks, backup] = ["retention", "webhooks", "backup"].map(
   (name) => jobs.find(({ metadata }) => metadata.name.endsWith(`-${name}`)),
 );
 assert.equal(retention.spec.schedule, "15 2 * * *");
-assert.equal(webhooks.spec.schedule, "20 * * * *");
+assert.equal(webhooks.spec.schedule, "*/5 * * * *");
 assert.equal(
   defaultJobs.find(({ metadata }) => metadata.name.endsWith("-retention")).spec
     .schedule,

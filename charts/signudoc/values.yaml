@@ -122,7 +122,7 @@ cron:
     schedule: "0 9 * * *"
   webhooks:
     enabled: true # Delivers queued webhook events.
-    schedule: "20 * * * *"
+    schedule: "*/5 * * * *"
   backup:
     enabled: false # Vercel Blob only.
     schedule: "15 4 * * *"

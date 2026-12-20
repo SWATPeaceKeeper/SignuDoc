@@ -413,7 +413,7 @@ The chart creates two CronJobs by default, each calling the internal Service wit
 | Job              | Default                 | Request                   | What it does                                                                                                                                |
 | ---------------- | ----------------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cron.retention` | on, daily at 09:00      | `/api/internal/retention` | Retention, reminders and notices for missed signing deadlines.                                                                              |
-| `cron.webhooks`  | on, hourly at minute 20 | `/api/internal/webhooks`  | Delivers queued webhook events.                                                                                                             |
+| `cron.webhooks`  | on, every five minutes  | `/api/internal/webhooks`  | Delivers queued webhook events.                                                                                                             |
 | `cron.backup`    | **off**, daily at 04:15 | `/api/internal/backup`    | The built-in backup. Requires `storage.driver: blob` and `BACKUP_BLOB_READ_WRITE_TOKEN`, from a separate private Blob store, in the Secret. |
 
 The jobs are named `<release>-retention`, `<release>-webhooks` and `<release>-backup`. Each runs `scripts/container/run-job.mjs` from the app image. It requires a completed run summary: an HTTP error, a skipped run, or a run that stops early fails the Job. Requests have a deadline, and no CronJob runs twice at once. Set `cron.<job>.schedule`, `cron.<job>.enabled` and `cron.timeZone` to change them. To run one now:
@@ -421,6 +421,8 @@ The jobs are named `<release>-retention`, `<release>-webhooks` and `<release>-ba
 ```bash
 kubectl -n signudoc create job --from=cronjob/signudoc-retention retention-now
 ```
+
+Webhook retries that are due wait for the webhooks job, and the first ones are minutes apart, so keep its schedule short.
 
 Enable only one scheduler for each endpoint when moving from Vercel, or when another scheduler calls the same data.
 
