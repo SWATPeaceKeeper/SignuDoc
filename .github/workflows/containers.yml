@@ -15,6 +15,7 @@ on:
       - src/lib/health.ts
       - scripts/container/**
       - charts/signudoc/**
+      - deploy/docker/**
       - .github/workflows/containers.yml
   push:
     branches: [main]
@@ -31,6 +32,7 @@ on:
       - src/lib/health.ts
       - scripts/container/**
       - charts/signudoc/**
+      - deploy/docker/**
       - .github/workflows/containers.yml
 
 concurrency:
@@ -82,3 +84,5 @@ jobs:
         run: docker build --target migrate -t signudoc:dev-migrate .
       - name: Install the chart on a kind cluster
         run: bash charts/signudoc/tests/kind/smoke.sh
+      - name: Run the Docker Compose stack
+        run: bash deploy/docker/smoke.sh

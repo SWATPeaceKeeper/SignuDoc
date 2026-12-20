@@ -1,4 +1,6 @@
-# Local Postgres for development and the end-to-end test.
+# Local Postgres for development and the end-to-end test. Only for
+# development: it has a fixed password and publishes the port. To run SignuDoc
+# in production, see deploy/docker.
 #   npm run db:start    start it and apply migrations
 #   npm run db:stop     stop it (data is kept)
 #   npm run db:reset    wipe it and start fresh

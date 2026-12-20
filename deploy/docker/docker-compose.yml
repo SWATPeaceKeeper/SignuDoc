@@ -1,0 +1,129 @@
+# SignuDoc in production: the app, PostgreSQL and a scheduler for the
+# recurring jobs. Setup and settings: deploy/docker/.env.example.
+#
+#   cp .env.example .env     # in this directory, then fill in the values
+#   docker compose up -d --build --wait
+#
+# The app listens on 127.0.0.1 only. Put a reverse proxy with TLS in front.
+name: signudoc-server
+
+x-app-image: &app-image
+  image: ${SIGNUDOC_IMAGE:-signudoc:local}
+  build:
+    context: ../..
+    target: runner
+
+# POSTGRES_PASSWORD is required by the db service, so Compose stops before any
+# container starts when it is missing.
+x-db-url: &db-url postgres://signudoc:${POSTGRES_PASSWORD}@db:5432/signudoc
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: signudoc
+      POSTGRES_DB: signudoc
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set.
+        Set it in deploy/docker/.env (create it with cp .env.example .env), for
+        example with openssl rand -hex 32}"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks: [internal]
+    healthcheck:
+      # TCP, because the socket answers while initdb still runs its
+      # temporary server.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U signudoc -d signudoc"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  migrate:
+    image: ${SIGNUDOC_MIGRATE_IMAGE:-signudoc:local-migrate}
+    build:
+      context: ../..
+      target: migrate
+    <<: *hardened
+    restart: "no"
+    environment:
+      DATABASE_URL: *db-url
+    tmpfs:
+      - /tmp:uid=1000,gid=1000
+    networks: [internal]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: [*app-image, *hardened]
+    restart: unless-stopped
+    # Everything else the app reads (mail, storage, PDF seal, TRUSTED_PROXIES
+    # and so on) comes from .env. The values below win over it.
+    env_file: .env
+    environment:
+      PORT: "3000"
+      STRICT_SECRETS: "1"
+      DATABASE_URL: *db-url
+      APP_URL: "${APP_URL:?APP_URL is not set. Set it in deploy/docker/.env
+        (create it with cp .env.example .env) to the address people open, for
+        example https://sign.example.com}"
+      BETTER_AUTH_SECRET: "${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is not set.
+        Set it in deploy/docker/.env (create it with cp .env.example .env), for
+        example with openssl rand -hex 32}"
+      CRON_SECRET: "${CRON_SECRET:?CRON_SECRET is not set. Set it in
+        deploy/docker/.env (create it with cp .env.example .env), for example
+        with openssl rand -hex 32}"
+      SETUP_TOKEN: "${SETUP_TOKEN:?SETUP_TOKEN is not set. Set it in
+        deploy/docker/.env (create it with cp .env.example .env), for example
+        with openssl rand -hex 32}"
+      CLIENT_IP_HEADER: "${CLIENT_IP_HEADER:?CLIENT_IP_HEADER is not set. Set
+        it in deploy/docker/.env (create it with cp .env.example .env) to the
+        header your reverse proxy writes the visitor address to, for example
+        x-real-ip}"
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-3000}:3000"
+    volumes:
+      - storage:/app/.data/storage
+    tmpfs:
+      - /tmp:uid=1000,gid=1000
+      - /app/.next/cache:uid=1000,gid=1000
+    networks: [internal, external]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: [*app-image, *hardened]
+    restart: unless-stopped
+    command: ["node", "scripts/container/scheduler.mjs"]
+    environment:
+      JOB_BASE_URL: http://app:3000
+      CRON_SECRET: "${CRON_SECRET:?CRON_SECRET is not set. Set it in
+        deploy/docker/.env (create it with cp .env.example .env), for example
+        with openssl rand -hex 32}"
+    tmpfs:
+      - /tmp:uid=1000,gid=1000
+    networks: [internal]
+    # The image checks the app, which this container does not run.
+    healthcheck:
+      disable: true
+    depends_on:
+      app:
+        condition: service_healthy
+
+networks:
+  # No route out: the database needs none.
+  internal:
+    internal: true
+  # The app sends mail and checks passwords against a breach list.
+  external:
+
+volumes:
+  db-data:
+  storage:
