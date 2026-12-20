@@ -118,9 +118,12 @@ services:
     tmpfs:
       - /tmp:uid=1000,gid=1000
     networks: [internal]
-    # The image checks the app, which this container does not run.
+    # The image checks the app, which this container does not run. Running is
+    # all there is to check here. Switching the check off instead would make
+    # "up --wait" fail in Compose 2.38 and 2.40, although everything runs.
     healthcheck:
-      disable: true
+      test: ["CMD", "true"]
+      interval: 5s
     depends_on:
       app:
         condition: service_healthy

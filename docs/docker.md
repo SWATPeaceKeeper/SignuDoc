@@ -1,6 +1,6 @@
 # Run SignuDoc with Docker Compose
 
-The Compose setup in [`deploy/docker`](../deploy/docker) runs SignuDoc on one machine: the app, PostgreSQL 17, a one-off migration container and a scheduler for the recurring jobs. The app listens on `127.0.0.1` only, so a reverse proxy with TLS goes in front of it. It was tested with Docker Compose 5.8.1 on Docker Engine 29.10.2 (Linux, x86_64). Other versions were not tested.
+The Compose setup in [`deploy/docker`](../deploy/docker) runs SignuDoc on one machine: the app, PostgreSQL 17, a one-off migration container and a scheduler for the recurring jobs. The app listens on `127.0.0.1` only, so a reverse proxy with TLS goes in front of it. Everything in this guide was tested with Docker Compose 5.8.1 on Docker Engine 29.10.2 (Linux, x86_64). Starting, running the jobs and stopping were also tested with Compose 2.26.1, 2.38.2 and 2.40.3.
 
 The `docker-compose.yml` in the root of this repository is not this setup. It starts a development database with a fixed password and a published port. Production uses `deploy/docker/docker-compose.yml`, and every command below runs in the `deploy/docker` directory.
 
