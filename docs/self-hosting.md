@@ -393,7 +393,7 @@ Self-hosted operators are responsible for:
 - linking to their own terms and privacy policy under Settings, Organization;
 - keeping the support address pointed at a mailbox someone reads, and verifying a sending domain for email;
 - configuring retention, consent, and compliance requirements for their own deployment; and
-- scheduling the [daily cleanup](#daily-cleanup) if they run SignuDoc in any other way than on Vercel, with Docker Compose or with the Helm chart, which schedule it for them.
+- scheduling the [daily cleanup](#daily-cleanup) themselves, unless they run SignuDoc on Vercel, with Docker Compose or with the Helm chart, which all schedule it.
 
 ### Send email through SMTP
 
