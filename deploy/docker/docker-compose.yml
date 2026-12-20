@@ -26,6 +26,10 @@ services:
   db:
     image: postgres:17
     restart: unless-stopped
+    # The image stops PostgreSQL with SIGINT (fast shutdown), which ends with
+    # a checkpoint. Docker's default of 10 seconds can kill it before that is
+    # done, and the next start then has to recover from the write-ahead log.
+    stop_grace_period: 90s
     environment:
       POSTGRES_USER: signudoc
       POSTGRES_DB: signudoc
@@ -64,7 +68,9 @@ services:
     <<: [*app-image, *hardened]
     restart: unless-stopped
     # Everything else the app reads (mail, storage, PDF seal, TRUSTED_PROXIES
-    # and so on) comes from .env. The values below win over it.
+    # and so on) comes from .env. The values below win over it. This file must
+    # be the .env in this directory: docker compose --env-file does not
+    # replace it for the app.
     env_file: .env
     environment:
       PORT: "3000"
