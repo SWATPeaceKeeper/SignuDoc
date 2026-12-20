@@ -315,6 +315,7 @@ Once a day the app deletes drafts nobody has touched for 30 days, finishes accou
 ```
 
 - **On Vercel** this is already scheduled: `vercel.json` has a cron job that calls it once a day. There is nothing to set up.
+- **With Docker Compose or the Helm chart**, a scheduler calls it for you: see [Scheduled jobs](docker.md#scheduled-jobs) and [Scheduled maintenance](kubernetes.md#scheduled-maintenance).
 - **Anywhere else**, have your own scheduler send it a `GET` or `POST` once a day.
 
 A new install has no secret for this route, so the route looks after itself: it runs at most once an hour, never twice at the same time, and answers with an empty response either way. Someone who finds the URL can only make the day's cleanup happen earlier.
@@ -364,7 +365,10 @@ It is opt-in for now because it has not yet been proven against a live Vercel de
 
 ## Self-hosting somewhere else
 
-To run SignuDoc in containers on Kubernetes, see [Run SignuDoc on Kubernetes](kubernetes.md). It has a quick start on a local cluster, builds the images, and covers the Helm chart, PostgreSQL, email, storage, updates and backups.
+To run SignuDoc in containers, there are two ways, and neither needs Vercel. Both build the images from this repository and cover settings, updates, and backup and restore:
+
+- [Run SignuDoc with Docker Compose](docker.md) runs the app, PostgreSQL and a scheduler on one machine, behind a reverse proxy with TLS.
+- [Run SignuDoc on Kubernetes](kubernetes.md) installs the Helm chart against a PostgreSQL database that you provide.
 
 SignuDoc is a regular Next.js app and runs anywhere Node.js 24 and Postgres do:
 
@@ -389,7 +393,7 @@ Self-hosted operators are responsible for:
 - linking to their own terms and privacy policy under Settings, Organization;
 - keeping the support address pointed at a mailbox someone reads, and verifying a sending domain for email;
 - configuring retention, consent, and compliance requirements for their own deployment; and
-- scheduling the [daily cleanup](#daily-cleanup) if they are not on Vercel, where it is scheduled for them.
+- scheduling the [daily cleanup](#daily-cleanup) if they run SignuDoc in any other way than on Vercel, with Docker Compose or with the Helm chart, which schedule it for them.
 
 ### Send email through SMTP
 

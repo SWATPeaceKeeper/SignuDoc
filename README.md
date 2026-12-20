@@ -225,6 +225,14 @@ DocuSign's figures are its US list prices for annual plans in November 2026: $30
 
 There is nothing to type in Vercel and no terminal to open. Until step 5 is done, email reaches only the address on your Resend account, so you can try the whole product straight away by sending a document to yourself. The [self-hosting guide](docs/self-hosting.md) covers your own domain, locking down a new install, keeping it up to date, running in the EU, and every optional setting.
 
+### Run with Docker Compose
+
+To run SignuDoc on your own server, `deploy/docker` starts the app, PostgreSQL and a scheduler for the recurring jobs with Docker Compose. You build the images from this repository and put a reverse proxy with TLS in front. [Run SignuDoc with Docker Compose](docs/docker.md) has a quick start on your own computer, and covers the settings, Caddy and nginx, updates, backup and restore.
+
+### Run on Kubernetes
+
+A Helm chart in `charts/signudoc` installs the app, the migrations and the scheduled jobs on Kubernetes, against a PostgreSQL database that you provide. [Run SignuDoc on Kubernetes](docs/kubernetes.md) has a quick start on a local cluster, and covers the chart's settings, ingress, updates, backup and restore.
+
 ### Try it on your computer
 
 With Node.js 24 and Docker:
@@ -263,6 +271,7 @@ Your install carries your organization's name, and your organization is responsi
 ## Learn more
 
 - [Self-hosting guide](docs/self-hosting.md): deploying, first-run setup, what it costs, your own domain, updates, sign-in security and single sign-on, the EU, the seal, cleanup, rate limits, bot protection and every optional setting.
+- [Run SignuDoc with Docker Compose](docs/docker.md): build the images, start the stack on one machine, and set up the reverse proxy, updates, backup and restore.
 - [Run SignuDoc on Kubernetes](docs/kubernetes.md): build the container images, try the Helm chart on a local cluster, and install it with your own PostgreSQL.
 - [API guide](docs/api.md): API keys, the `/api/v1` endpoints, webhooks and embedded signing.
 - [Backup and restore](docs/backup-and-restore.md): daily backups to a second Blob store, and restoring one.

@@ -30,6 +30,15 @@ release says when it does.
   has a quick start and covers PostgreSQL with a private CA, email, Azure
   Blob, upload size, the client address header, updates, and backup and
   restore. (First version of the chart in PR #128 by @mariomeyer, issue #192.)
+- SignuDoc can run with Docker Compose. `deploy/docker` starts the app,
+  PostgreSQL 17, a migration container and a scheduler on one machine. The
+  app listens on `127.0.0.1` for a reverse proxy with TLS. The scheduler
+  runs the retention job daily at 09:00 UTC and the webhook job every five
+  minutes, each also once at start. Compose refuses to start without the
+  required settings. docs/docker.md has a quick start, Caddy and nginx
+  examples, and covers updates, backup, restore and moving to a new
+  PostgreSQL major version. `deploy/docker/smoke.sh` tests the stack, and CI
+  runs it.
 - docs/backup-and-restore.md says how to revoke sessions and signing links
   after restoring a database dump of your own, with the SQL that
   `npm run restore-backup` runs.
