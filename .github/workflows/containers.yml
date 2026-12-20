@@ -12,7 +12,10 @@ on:
       - src/app/api/health/**
       - src/app/api/internal/**
       - src/assets/**
+      - src/lib/envelope-schedule.ts
       - src/lib/health.ts
+      - src/lib/retention-job.ts
+      - src/lib/webhooks/deliver.ts
       - scripts/container/**
       - charts/signudoc/**
       - deploy/docker/**
@@ -29,7 +32,10 @@ on:
       - src/app/api/health/**
       - src/app/api/internal/**
       - src/assets/**
+      - src/lib/envelope-schedule.ts
       - src/lib/health.ts
+      - src/lib/retention-job.ts
+      - src/lib/webhooks/deliver.ts
       - scripts/container/**
       - charts/signudoc/**
       - deploy/docker/**
@@ -44,7 +50,7 @@ permissions:
 
 jobs:
   cluster-test:
-    name: Build the images and install the chart on kind
+    name: Build the images, test the chart on kind and the Compose stack
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
