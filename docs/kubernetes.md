@@ -74,7 +74,7 @@ docker push "$image:$version"
 docker push "$image:$version-migrate"
 ```
 
-Set `image.repository` and `image.tag` in the chart values. `image.repository` has no default, and the chart refuses to render without it. The migration Job uses the same repository with the tag `<tag>-migrate`. Set `migration.image` if you use another repository or tag convention, and `imagePullSecrets` for a private registry. If `image.tag` pins a digest, as in `0.9.9@sha256:<digest>`, the chart cannot derive the migration image from it and refuses to render until you set `migration.image.tag` to the migration image's own tag and digest, for example `0.9.9-migrate@sha256:<digest>`.
+Set `image.repository` and `image.tag` in the chart values. `image.repository` has no default, and the chart refuses to render without it. Quote a tag that consists of digits only, for example `tag: "20261219"`: a values file reads it as a number, so a leading zero is lost or turns it into an octal number, and a tag of more than 15 digits loses digits. The migration Job uses the same repository with the tag `<tag>-migrate`. Set `migration.image` if you use another repository or tag convention, and `imagePullSecrets` for a private registry. If `image.tag` pins a digest, as in `0.9.9@sha256:<digest>`, the chart cannot derive the migration image from it and refuses to render until you set `migration.image.tag` to the migration image's own tag and digest, for example `0.9.9-migrate@sha256:<digest>`.
 
 The images use Node.js 24 on Debian slim and run as the numeric UID/GID 1000, so `runAsNonRoot` works without `runAsUser`. The runner starts the Next.js standalone server on port 3000 and includes public assets, static bundles, PDF fonts and WebAssembly. The migrator runs `node db/migrate.mjs` with the production dependencies and SQL migrations. The builds need no database or application secrets. The Docker build accepts a `NODE_IMAGE` override if you pin the base to a digest.
 
@@ -86,6 +86,7 @@ The chart refuses to render, or the pod refuses to start, without these. The cha
 
 | Setting              | Where        | Use                                                                                                                                                      |
 | -------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image.repository`   | chart values | The repository you pushed the app image to, for example `registry.example.com/signudoc`. It has no default. See [Build the images](#build-the-images).   |
 | `appUrl`             | chart values | The public address of the app. It must be `https`, except `http://localhost` and `http://127.0.0.1`, with or without a port.                             |
 | `clientIpHeader`     | chart values | The request header your ingress writes the visitor's address to. See [Ingress, client address and upload size](#ingress-client-address-and-upload-size). |
 | `DATABASE_URL`       | Secret       | PostgreSQL connection URL. Use a role that can apply migrations: the migration Job uses the same URL.                                                    |
